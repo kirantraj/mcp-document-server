@@ -1,84 +1,38 @@
 from mcp.server.fastmcp import FastMCP
+from google.cloud import bigquery
 from pydantic import Field
-from mcp.server.fastmcp.prompts import base
 
-mcp = FastMCP("DocumentMCP", log_level="ERROR")
+# Initialize FastMCP and the BigQuery Client
+mcp = FastMCP("BigQuery-Explorer")
+bq_client = bigquery.Client(project="bionic-comfort-493320-p8")
 
+@mcp.resource("bigquery://shakespeare/schema")
+def get_shakespeare_schema() -> str:
+    """Returns the schema of the Shakespeare public table."""
+    table = bq_client.get_table("bigquery-public-data.samples.shakespeare")
+    schema_info = [f"{field.name}: {field.field_type}" for field in table.schema]
+    return "Table Schema:\n" + "\n".join(schema_info)
 
-docs = {
-    "deposition.md": "This deposition covers the testimony of Angela Smith, P.E.",
-    "report.pdf": "The report details the state of a 20m condenser tower.",
-    "financials.docx": "These financials outline the project's budget and expenditures.",
-    "outlook.pdf": "This document presents the projected future performance of the system.",
-    "plan.md": "The plan outlines the steps for the project's implementation.",
-    "spec.txt": "These specifications define the technical requirements for the equipment.",
-}
-
-@mcp.tool(
-    name="read_doc_contents",
-    description="read the contents of a document and return it as a string"
-)
-def read_document(
-    doc_id: str = Field(description="ID of the document to read")
-):
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
+@mcp.tool()
+def search_shakespeare(word: str = Field(description="The word to search for in the Shakespeare dataset")):
+    """Searches the public Shakespeare dataset for word frequencies."""
     
-    return docs[doc_id]
-
-@mcp.tool(
-    name="edit_document",
-    description="Edit a document by replacing a string in the documents content with a string"
-)
-def edit_document(
-    doc_id: str = Field(description="Id of the document that will be edited"),
-    old_str: str = Field(description="The text to replace. Must match exactly, including whitespace."),
-    new_str: str = Field(description="The new text to insert in place of the old text.")
-):
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
+    # Using a public dataset so we can verify the connection immediately
+    QUERY = f"""
+        SELECT word, word_count, corpus
+        FROM `bigquery-public-data.samples.shakespeare`
+        WHERE word = '{word.lower()}'
+        LIMIT 5
+    """
     
-    docs[doc_id] = docs[doc_id].replace(old_str, new_str)
-    return f"Successfully updated {doc_id}"
-
-
-@mcp.resource(
-    "docs://documents",
-    mime_type="application/json"
-)
-def list_docs() -> list[str]:
-    return list(docs.keys())
-
-@mcp.resource(
-    "docs://documents/{doc_id}", mime_type="text/plain")
-def fetch_doc(doc_id: str) -> str:
-    if doc_id not in docs:
-        raise ValueError(f"Doc with id {doc_id} not found")
-    return docs[doc_id]
-
-# TODO: Write a prompt to rewrite a doc in markdown format
-@mcp.prompt(
-    name="format",
-    description="Rewrites the contents of the document in markdown format"
-)
-def format_document(
-    doc_id: str=Field(description="ID of the document to format")
-) -> list[base.Message]:
-    prompt = f"""
-Your goal is to reformat a document to be written with markdown syntax.
-
-The id of the document you need to reformat is:
-<document_id>
-{doc_id}
-</document_id>
-
-Add in headers, bullet points, tables, etc as necessary. Feel free to add in structure.
-Use the 'edit_document' tool to edit the document. After the document has been reformatted...
-"""
-    
-    return [base.UserMessage(prompt)]
-# TODO: Write a prompt to summarize a doc
-
+    try:
+        query_job = bq_client.query(QUERY)
+        results = query_job.result()
+        
+        rows = [f"{row.word} appeared {row.word_count} times in {row.corpus}" for row in results]
+        return "\n".join(rows) if rows else f"No results for '{word}'."
+    except Exception as e:
+        return f"BigQuery Error: {str(e)}"
 
 if __name__ == "__main__":
     mcp.run()
